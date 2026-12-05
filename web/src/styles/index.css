@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  --bg-canvas: light-dark(#f8fafc, #080b11);
+  --bg-surface: light-dark(#ffffff, #0f141e);
+  --bg-elevated: light-dark(#f1f5f9, #151c29);
+  --bg-hover: light-dark(#eef2f7, #1a2333);
+  --bg-selected: light-dark(#e0f2fe, #13283d);
+  --border-subtle: light-dark(#e2e8f0, #1f293b);
+  --border-strong: light-dark(#cbd5e1, #2e3d57);
+
+  --text-primary: light-dark(#0f172a, #f1f5f9);
+  --text-secondary: light-dark(#475569, #94a3b8);
+  --text-muted: light-dark(#64748b, #64748b);
+
+  --accent: light-dark(#0284c7, #38bdf8);
+  --accent-soft: light-dark(#e0f2fe, rgba(56, 189, 248, 0.14));
+  --ok: light-dark(#059669, #34d399);
+  --ok-soft: light-dark(#d1fae5, rgba(52, 211, 153, 0.14));
+  --warn: light-dark(#d97706, #fbbf24);
+  --warn-soft: light-dark(#fef3c7, rgba(251, 191, 36, 0.15));
+  --danger: light-dark(#dc2626, #fb7185);
+  --danger-soft: light-dark(#fee2e2, rgba(251, 113, 133, 0.15));
+  --purple: light-dark(#7c3aed, #a78bfa);
+  --purple-soft: light-dark(#ede9fe, rgba(167, 139, 250, 0.15));
+
+  --json-key: light-dark(#0369a1, #7dd3fc);
+  --json-string: light-dark(#047857, #6ee7b7);
+  --json-number: light-dark(#b45309, #fcd34d);
+  --json-bool: light-dark(#7c3aed, #c4b5fd);
+  --json-null: light-dark(#64748b, #64748b);
+
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible tablist selected underline using border (WCAG 1.4.1 & Forced Colors safe) */
+[role="tab"] {
+  position: relative;
+}
+
+[role="tab"][aria-selected="true"] {
+  color: var(--text-primary);
+}
+
+[role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--accent);
+}
+
+/* Deferred off-screen row rendering for long MCP traces */
+.timeline-row-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 40px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}

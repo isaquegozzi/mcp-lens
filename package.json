@@ -1,0 +1,88 @@
+{
+  "name": "mcp-lens",
+  "version": "0.1.0",
+  "description": "Lightweight local CLI proxy and web dashboard to inspect, debug, and profile MCP (Model Context Protocol) servers in real time — including context bloat analysis.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai",
+    "llm",
+    "debugger",
+    "inspector",
+    "profiler",
+    "proxy",
+    "json-rpc",
+    "claude-code",
+    "cursor",
+    "codex",
+    "antigravity",
+    "context-bloat"
+  ],
+  "homepage": "https://github.com/isaquegozzi/mcp-lens#readme",
+  "bugs": {
+    "url": "https://github.com/isaquegozzi/mcp-lens/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/isaquegozzi/mcp-lens.git"
+  },
+  "license": "MIT",
+  "author": "Isaque Gozzi Duarte <isaque.gozzi@gmail.com>",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "mcp-lens": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build:cli": "tsup",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build": "npm run build:cli && npm run build:web",
+    "dev:web": "vite --config web/vite.config.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
+    "commander": "^15.1.0",
+    "fastify": "^5.12.8",
+    "gpt-tokenizer": "^4.1.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "lucide-react": "^1.88.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "tsup": "^9.0.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}
