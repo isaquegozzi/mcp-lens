@@ -98,4 +98,58 @@ describe('jsonrpc utilities', () => {
     expect(splitter.push('2}\n{"c":3}')).toEqual(['{"b":2}']);
     expect(splitter.flush()).toEqual(['{"c":3}']);
   });
+
+  it('decodes multi-byte UTF-8 sequences split across Buffer chunks without U+FFFD corruption', () => {
+    const splitter = new NdjsonLineSplitter();
+    const line1 = '{"text":"olá café 🚀🧪 中文 €"}';
+    const line2 = '{"emoji":"🎯✨","accent":"coração"}';
+    const full = Buffer.from(`${line1}\n${line2}`, 'utf8');
+
+    // Push 1 byte at a time so every multi-byte UTF-8 character is split across chunks
+    const emitted: string[] = [];
+    for (let i = 0; i < full.length; i += 1) {
+      emitted.push(...splitter.push(full.subarray(i, i + 1)));
+    }
+    emitted.push(...splitter.flush());
+
+    expect(emitted).toEqual([line1, line2]);
+    for (const line of emitted) {
+      expect(line).not.toContain('\uFFFD');
+      expect(() => JSON.parse(line)).not.toThrow();
+    }
+  });
+
+  it('flushes multi-byte UTF-8 trailing characters split mid-codepoint and resets cleanly after EOF', () => {
+    const splitter = new NdjsonLineSplitter();
+    // "🚀" is 4 UTF-8 bytes: F0 9F 9A 80; "é" is 2 bytes: C3 A9
+    const payload = Buffer.from('{"msg":"café 🚀"}', 'utf8');
+    const accentStart = payload.indexOf(0xc3);
+    const rocketStart = payload.indexOf(0xf0);
+
+    expect(splitter.push(payload.subarray(0, accentStart + 1))).toEqual([]);
+    expect(splitter.push(payload.subarray(accentStart + 1, rocketStart + 2))).toEqual([]);
+    expect(splitter.push(payload.subarray(rocketStart + 2))).toEqual([]);
+    expect(splitter.flush()).toEqual(['{"msg":"café 🚀"}']);
+
+    // Truncated bytes at EOF should flush cleanly and leave splitter usable for new frames
+    expect(splitter.push(Buffer.from([0xf0, 0x9f]))).toEqual([]);
+    const truncated = splitter.flush();
+    expect(truncated).toHaveLength(1);
+    expect(splitter.push(Buffer.from('{"ok":true}\n', 'utf8'))).toEqual(['{"ok":true}']);
+  });
+
+  it('flushes incomplete UTF-8 decoder state when a string chunk follows an incomplete Buffer chunk', () => {
+    const splitter = new NdjsonLineSplitter();
+    // Incomplete 4-byte emoji prefix [F0 9F] followed by a string line and then a fresh UTF-8 Buffer line
+    expect(splitter.push(Buffer.from([0xf0, 0x9f]))).toEqual([]);
+    const mixedLines = splitter.push('{"first":1}\n');
+    expect(mixedLines).toHaveLength(1);
+    expect(mixedLines[0]).toContain('{"first":1}');
+
+    // Subsequent Buffer frame must NOT be corrupted by leftover decoder bytes
+    const nextLines = splitter.push(Buffer.from('{"second":"🚀 café"}\n', 'utf8'));
+    expect(nextLines).toEqual(['{"second":"🚀 café"}']);
+    expect(nextLines[0]).not.toContain('\uFFFD');
+    expect(JSON.parse(nextLines[0]!)).toEqual({ second: '🚀 café' });
+  });
 });

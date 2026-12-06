@@ -7,6 +7,7 @@ import fastifyWebsocket from '@fastify/websocket';
 import type { ReplayController } from '../core/replay.js';
 import type { TraceStore } from '../core/store.js';
 import { registerApiRoutes } from './routes.js';
+import { formatHostForUrl, rejectLoopbackRequest, validateLoopbackRequest } from './security.js';
 import { registerWsRoutes } from './ws.js';
 
 export interface DashboardServerOptions {
@@ -46,8 +47,8 @@ export class DashboardServer {
   }
 
   get url(): string {
-    const host = this.options.host ?? '127.0.0.1';
-    return `http://${host}:${this.boundPort}`;
+    const displayHost = formatHostForUrl(this.options.host ?? '127.0.0.1');
+    return `http://${displayHost}:${this.boundPort}`;
   }
 
   async start(): Promise<{ url: string; port: number }> {
@@ -58,16 +59,18 @@ export class DashboardServer {
     let lastError: unknown;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const candidatePort = startPort === 0 ? 0 : startPort + attempt;
-      const app = await this.createApp();
+      const { app, cleanupWs } = await this.createApp();
       try {
         const address = await app.listen({ host, port: candidatePort });
         const parsed = new URL(address);
         this.boundPort = Number(parsed.port);
         this.app = app;
+        this.cleanupWs = cleanupWs;
         this.options.store.updateMeta({ uiUrl: this.url });
         return { url: this.url, port: this.boundPort };
       } catch (err: any) {
         lastError = err;
+        cleanupWs();
         await app.close().catch(() => undefined);
         if (err?.code !== 'EADDRINUSE' || this.options.strictPort || startPort === 0) {
           throw err;
@@ -78,13 +81,49 @@ export class DashboardServer {
     throw lastError instanceof Error ? lastError : new Error('Failed to bind dashboard server port');
   }
 
-  private async createApp(): Promise<FastifyInstance> {
+  private async createApp(): Promise<{ app: FastifyInstance; cleanupWs: () => void }> {
     // CRITICAL: Fastify logger MUST stay disabled so stdout is never polluted in stdio mode
     const app = Fastify({ logger: false, bodyLimit: 25 * 1024 * 1024 });
+    const bindHost = this.options.host ?? '127.0.0.1';
+
+    const getBoundPort = (): number => {
+      const addr = app.server.address();
+      if (addr && typeof addr === 'object' && typeof addr.port === 'number' && addr.port > 0) {
+        return addr.port;
+      }
+      return this.boundPort;
+    };
 
     await app.register(fastifyWebsocket);
+
+    app.addHook('onRequest', async (request, reply) => {
+      const isWebSocket = Boolean((request as { ws?: boolean }).ws);
+      const check = validateLoopbackRequest({
+        method: request.method,
+        url: request.url,
+        rawUrl: request.raw.url,
+        headers: request.headers,
+        rawHeaders: request.raw.rawHeaders,
+        port: getBoundPort(),
+        bindHost,
+        isWebSocket,
+      });
+      if (!check.ok) {
+        return rejectLoopbackRequest(request, reply, check.reason, isWebSocket);
+      }
+    });
+
+    app.addHook('onSend', async (_request, reply, payload) => {
+      if (!reply.hasHeader('x-frame-options')) {
+        reply.header('x-frame-options', 'DENY');
+      }
+      if (!reply.hasHeader('content-security-policy')) {
+        reply.header('content-security-policy', "frame-ancestors 'none'");
+      }
+      return payload;
+    });
+
     registerApiRoutes(app, this.options.store, this.options.replayController);
-    this.cleanupWs = registerWsRoutes(app, this.options.store);
 
     const webDir = this.options.webDistDir ?? resolveDefaultWebDistDir();
     if (webDir && existsSync(resolve(webDir, 'index.html'))) {
@@ -112,7 +151,8 @@ export class DashboardServer {
       });
     }
 
-    return app;
+    const cleanupWs = registerWsRoutes(app, this.options.store, getBoundPort, bindHost);
+    return { app, cleanupWs };
   }
 
   async stop(): Promise<void> {

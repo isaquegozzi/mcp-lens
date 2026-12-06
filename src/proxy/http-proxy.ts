@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { parseJsonRpcPayload } from '../core/jsonrpc.js';
-import type { ReplayController } from '../core/replay.js';
+import { resolveReplayTargetUrl, type ReplayController } from '../core/replay.js';
 import type { TraceStore } from '../core/store.js';
 import { redactHeaders } from '../shared/redact.js';
 import type { HttpExchangeMeta, ReplayRequestPayload, RpcExchange } from '../shared/types.js';
@@ -32,6 +32,50 @@ const HOP_BY_HOP_HEADERS = new Set([
   'content-length',
 ]);
 
+function formatUrlHost(host: string): string {
+  const trimmed = host.trim();
+  if (!trimmed) return '127.0.0.1';
+  const unbracketed =
+    trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  const lower = unbracketed.toLowerCase();
+  if (lower === '0.0.0.0') return '127.0.0.1';
+  if (lower === '::') return '[::1]';
+  if (unbracketed.includes(':')) return `[${unbracketed}]`;
+  return unbracketed;
+}
+
+function parseConnectionHeaderTokens(
+  connectionHeader: string | string[] | null | undefined,
+): Set<string> {
+  const tokens = new Set<string>();
+  if (!connectionHeader) return tokens;
+  const values = Array.isArray(connectionHeader) ? connectionHeader : [connectionHeader];
+  for (const val of values) {
+    for (const part of val.split(',')) {
+      const token = part.trim().toLowerCase();
+      if (token) tokens.add(token);
+    }
+  }
+  return tokens;
+}
+
+function mergeHeadersCaseInsensitive(
+  ...sources: Array<Record<string, string> | undefined>
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const source of sources) {
+    if (!source) continue;
+    for (const [key, value] of Object.entries(source)) {
+      const lower = key.trim().toLowerCase();
+      if (!lower || HOP_BY_HOP_HEADERS.has(lower) || lower === 'accept-encoding') {
+        continue;
+      }
+      merged[lower] = value;
+    }
+  }
+  return merged;
+}
+
 async function readRequestBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
@@ -50,10 +94,13 @@ export class HttpProxy {
 
   constructor(private readonly options: HttpProxyOptions) {
     this.target = new URL(options.targetUrl);
+    if (this.target.protocol !== 'http:' && this.target.protocol !== 'https:') {
+      throw new Error(`Unsupported HttpProxy target protocol "${this.target.protocol}". Expected http: or https:.`);
+    }
   }
 
   get url(): string {
-    const host = this.options.host ?? '127.0.0.1';
+    const host = formatUrlHost(this.options.host ?? '127.0.0.1');
     return `http://${host}:${this.boundPort}`;
   }
 
@@ -96,7 +143,23 @@ export class HttpProxy {
   private listenOn(host: string, port: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const server = createServer((req, res) => {
-        void this.handleRequest(req, res);
+        this.handleRequest(req, res).catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          this.options.store.addLog('proxy', 'error', `Unhandled proxy request error: ${message}`);
+          if (!res.headersSent && !res.destroyed) {
+            res.statusCode = 500;
+            res.setHeader('content-type', 'application/json');
+            res.end(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32000, message: `mcp-lens internal proxy error: ${message}` },
+              }),
+            );
+          } else if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+        });
       });
       server.once('error', reject);
       server.listen(port, host, () => {
@@ -118,32 +181,44 @@ export class HttpProxy {
       }
       return resolved;
     }
-    return new URL(`${incoming.pathname}${incoming.search}`, this.target.origin);
+    const resolved = new URL(this.target.origin);
+    resolved.pathname = incoming.pathname;
+    resolved.search = incoming.search;
+    if (resolved.origin !== this.target.origin) {
+      throw new Error('Resolved upstream URL origin mismatch.');
+    }
+    return resolved;
   }
 
   private buildUpstreamHeaders(incoming: IncomingMessage['headers']): Record<string, string> {
     const out: Record<string, string> = {};
+    const dynamicHopHeaders = parseConnectionHeaderTokens(incoming.connection);
     for (const [key, rawVal] of Object.entries(incoming)) {
       if (rawVal === undefined) continue;
-      const lower = key.toLowerCase();
-      if (HOP_BY_HOP_HEADERS.has(lower)) continue;
-      if (lower === 'accept-encoding') continue;
-      out[key] = Array.isArray(rawVal) ? rawVal.join(', ') : rawVal;
+      const lower = key.trim().toLowerCase();
+      if (!lower || HOP_BY_HOP_HEADERS.has(lower) || lower === 'accept-encoding' || dynamicHopHeaders.has(lower)) {
+        continue;
+      }
+      out[lower] = Array.isArray(rawVal) ? rawVal.join(', ') : rawVal;
     }
     if (this.options.extraHeaders) {
       for (const [k, v] of Object.entries(this.options.extraHeaders)) {
-        out[k] = v;
+        const lower = k.trim().toLowerCase();
+        if (!lower || HOP_BY_HOP_HEADERS.has(lower) || lower === 'accept-encoding') {
+          continue;
+        }
+        out[lower] = v;
       }
     }
     return out;
   }
 
   private captureLiveSessionHeaders(headers: Record<string, string>): void {
-    const keep = ['authorization', 'x-api-key', 'mcp-session-id', 'mcp-protocol-version', 'cookie'];
+    const keep = new Set(['authorization', 'x-api-key', 'mcp-session-id', 'mcp-protocol-version', 'cookie']);
     for (const [k, v] of Object.entries(headers)) {
       const lower = k.toLowerCase();
-      if (keep.includes(lower)) {
-        this.lastLiveHeaders[k] = v;
+      if (keep.has(lower)) {
+        this.lastLiveHeaders[lower] = v;
       }
       if (lower === 'mcp-session-id') this.lastSessionId = v;
       if (lower === 'mcp-protocol-version') this.lastProtocolVersion = v;
@@ -152,7 +227,26 @@ export class HttpProxy {
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? 'GET';
-    const upstreamUrl = this.resolveUpstreamUrl(req.url);
+    let upstreamUrl: URL;
+    try {
+      upstreamUrl = this.resolveUpstreamUrl(req.url);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.options.store.addLog('proxy', 'warn', `Rejected invalid request URL (${method} ${req.url ?? ''}): ${message}`);
+      if (!res.headersSent && !res.destroyed) {
+        res.statusCode = 400;
+        res.setHeader('content-type', 'application/json');
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: `Invalid request URL: ${message}` },
+          }),
+        );
+      }
+      return;
+    }
+
     const upstreamHeaders = this.buildUpstreamHeaders(req.headers);
     const redact = this.options.redact ?? true;
 
@@ -161,8 +255,39 @@ export class HttpProxy {
     let bodyBuffer: Buffer | undefined;
     let requestBodyText = '';
     if (method !== 'GET' && method !== 'HEAD') {
-      bodyBuffer = await readRequestBody(req);
-      requestBodyText = bodyBuffer.toString('utf8');
+      try {
+        bodyBuffer = await readRequestBody(req);
+        requestBodyText = bodyBuffer.toString('utf8');
+      } catch (bodyErr: any) {
+        const message = bodyErr instanceof Error ? bodyErr.message : String(bodyErr);
+        if (
+          req.aborted ||
+          req.destroyed ||
+          res.destroyed ||
+          bodyErr?.code === 'ECONNRESET' ||
+          bodyErr?.name === 'AbortError'
+        ) {
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+          return;
+        }
+        this.options.store.addLog('proxy', 'warn', `Failed reading request body (${method} ${upstreamUrl.pathname}): ${message}`);
+        if (!res.headersSent && !res.destroyed) {
+          res.statusCode = 400;
+          res.setHeader('content-type', 'application/json');
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32600, message: `Failed to read request body: ${message}` },
+            }),
+          );
+        } else if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+        return;
+      }
     }
 
     const baseHttpMeta: HttpExchangeMeta = {
@@ -194,17 +319,19 @@ export class HttpProxy {
         headers: upstreamHeaders,
         body: bodyBuffer && bodyBuffer.length > 0 ? new Uint8Array(bodyBuffer) : undefined,
         signal: abortController.signal,
+        redirect: 'manual',
       });
 
       const responseHeadersRaw: Record<string, string> = {};
       upstreamRes.headers.forEach((value, key) => {
         responseHeadersRaw[key] = value;
       });
+      const responseDynamicHopHeaders = parseConnectionHeaderTokens(upstreamRes.headers.get('connection'));
 
       const upstreamSessionId = upstreamRes.headers.get('mcp-session-id') ?? undefined;
       if (upstreamSessionId) {
         this.lastSessionId = upstreamSessionId;
-        this.lastLiveHeaders['Mcp-Session-Id'] = upstreamSessionId;
+        this.lastLiveHeaders['mcp-session-id'] = upstreamSessionId;
       }
 
       const contentType = upstreamRes.headers.get('content-type') ?? '';
@@ -221,8 +348,15 @@ export class HttpProxy {
 
       // Copy safe response headers back to MCP client
       for (const [key, value] of Object.entries(responseHeadersRaw)) {
-        const lower = key.toLowerCase();
-        if (HOP_BY_HOP_HEADERS.has(lower) || lower === 'content-encoding') continue;
+        const lower = key.trim().toLowerCase();
+        if (
+          !lower ||
+          HOP_BY_HOP_HEADERS.has(lower) ||
+          lower === 'content-encoding' ||
+          responseDynamicHopHeaders.has(lower)
+        ) {
+          continue;
+        }
         res.setHeader(key, value);
       }
 
@@ -321,6 +455,8 @@ export class HttpProxy {
   }
 
   private async executeReplay(payload: ReplayRequestPayload): Promise<RpcExchange> {
+    const replayUrl = resolveReplayTargetUrl(this.target, payload.targetPath);
+
     const replayId = `mcplens-replay-${randomUUID().slice(0, 8)}`;
     const rpcRequest = {
       jsonrpc: '2.0' as const,
@@ -329,23 +465,21 @@ export class HttpProxy {
       ...(payload.params !== undefined ? { params: payload.params } : {}),
     };
 
-    const replayUrl = payload.targetPath
-      ? new URL(payload.targetPath, this.target.origin)
-      : new URL(this.target.toString());
-
-    const headers: Record<string, string> = {
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      ...this.lastLiveHeaders,
-      ...(this.options.extraHeaders ?? {}),
-    };
+    const headers = mergeHeadersCaseInsensitive(
+      {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      this.lastLiveHeaders,
+      this.options.extraHeaders,
+    );
 
     const redact = this.options.redact ?? true;
     const reqHttpMeta: HttpExchangeMeta = {
       method: 'POST',
       path: `${replayUrl.pathname}${replayUrl.search}`,
-      sessionId: this.lastSessionId,
-      protocolVersion: this.lastProtocolVersion,
+      sessionId: headers['mcp-session-id'] ?? this.lastSessionId,
+      protocolVersion: headers['mcp-protocol-version'] ?? this.lastProtocolVersion,
       requestHeaders: redactHeaders(headers, redact),
     };
 
@@ -360,6 +494,7 @@ export class HttpProxy {
       method: 'POST',
       headers,
       body: JSON.stringify(rpcRequest),
+      redirect: 'manual',
     });
 
     const contentType = upstreamRes.headers.get('content-type') ?? '';

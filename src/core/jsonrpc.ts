@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import type {
   JsonRpcMessage,
   JsonRpcRequest,
@@ -167,9 +168,25 @@ export function detectBinaryBlob(payload: unknown, depth = 0): boolean {
 
 export class NdjsonLineSplitter {
   private buffer = '';
+  private readonly decoder = new StringDecoder('utf8');
 
   push(chunk: string | Buffer): string[] {
-    this.buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    this.buffer += typeof chunk === 'string' ? this.decoder.end() + chunk : this.decoder.write(chunk);
+    return this.drainLines();
+  }
+
+  flush(): string[] {
+    this.buffer += this.decoder.end();
+    const lines = this.drainLines();
+    const remaining = this.buffer.replace(/\r$/, '').trim();
+    this.buffer = '';
+    if (remaining) {
+      lines.push(remaining);
+    }
+    return lines;
+  }
+
+  private drainLines(): string[] {
     const lines: string[] = [];
     let newlineIndex = this.buffer.indexOf('\n');
     while (newlineIndex !== -1) {
@@ -181,11 +198,5 @@ export class NdjsonLineSplitter {
       newlineIndex = this.buffer.indexOf('\n');
     }
     return lines;
-  }
-
-  flush(): string[] {
-    const remaining = this.buffer.replace(/\r$/, '').trim();
-    this.buffer = '';
-    return remaining ? [remaining] : [];
   }
 }

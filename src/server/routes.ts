@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { ReplayController } from '../core/replay.js';
+import { validateReplayTargetPath, type ReplayController } from '../core/replay.js';
 import type { TraceStore } from '../core/store.js';
 import type { BloatThresholds, ReplayRequestPayload } from '../shared/types.js';
 
@@ -26,8 +26,18 @@ export function registerApiRoutes(
 
   app.post<{ Body: ReplayRequestPayload }>('/api/replay', async (request, reply) => {
     const body = request.body;
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return reply.status(400).send({ ok: false, error: 'Missing JSON request body.' });
+    }
+    if (body.targetPath !== undefined) {
+      try {
+        validateReplayTargetPath(body.targetPath);
+      } catch (err) {
+        return reply.status(400).send({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     const result = await replayController.replay(body);
     if (!result.ok) {

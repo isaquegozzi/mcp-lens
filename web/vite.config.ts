@@ -6,6 +6,7 @@ import { defineConfig } from 'vite';
 
 const webDir = fileURLToPath(new URL('.', import.meta.url));
 const rootDir = resolve(webDir, '..');
+const DEV_API_ORIGIN = 'http://127.0.0.1:4820';
 
 export default defineConfig({
   root: webDir,
@@ -18,10 +19,33 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:4820',
+      '/api': {
+        target: DEV_API_ORIGIN,
+        changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq) => {
+            if (proxyReq.getHeader('origin') !== undefined) {
+              proxyReq.setHeader('origin', DEV_API_ORIGIN);
+            }
+          });
+        },
+      },
       '/ws': {
         target: 'ws://127.0.0.1:4820',
         ws: true,
+        changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on('proxyReqWs', (proxyReq) => {
+            if (proxyReq.getHeader('origin') !== undefined) {
+              proxyReq.setHeader('origin', DEV_API_ORIGIN);
+            }
+          });
+          proxy.on('proxyReq', (proxyReq) => {
+            if (proxyReq.getHeader('origin') !== undefined) {
+              proxyReq.setHeader('origin', DEV_API_ORIGIN);
+            }
+          });
+        },
       },
     },
   },
